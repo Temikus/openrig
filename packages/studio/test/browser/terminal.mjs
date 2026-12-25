@@ -3,6 +3,7 @@
 // list (e2e/specs/harnesses.spec.mjs); open() draws one scenario for the screenshot spec (e2e/specs/terminal.spec.mjs).
 import place from "/web/places/agents/index.mjs";
 import { FONT_MIN, FONT_READABLE } from "/web/places/agents/term-fit.mjs";
+import "/web/kit/or-icon.mjs"; import "/web/kit/menu.mjs";   // as the app loads them (shell/app.mjs)
 
 const ID = "builder@team";
 const H = { geometry: { cols: 132, rows: 40 }, size: null, herdr: null, team: null, stream: [], sent: [], openAll: { ok: true, opened: 2, absent: 0 }, posts: [] };
@@ -162,6 +163,40 @@ window.harness.run = async () => {
   check("an opening whose own read says no Herdr offers nothing", !main().querySelector('a[href="/team/"]') && !main().textContent.includes("Side-by-side"));
   await open({ herdr: "forwarded", team: null }); await sleep(200);
   check("no Herdr on the machine: nothing offered", !main().querySelector('a[href="/team/"]') && !main().textContent.includes("Side-by-side"));
+  // 8b. "…" beside Live: unseen until the keyboard reaches it. Its Screen reader mode is off by default, switched on the open terminal, and
+  // kept in this browser.
+  const more = () => main().querySelector("#tmore"), dots = () => more().querySelector("summary"), srItem = () => more().querySelector("[data-sr-mode]");
+  const seen = () => dots().getBoundingClientRect().width > 20 && getComputedStyle(more()).clipPath === "none";
+  const srRows = () => [...main().querySelectorAll('.xterm [role="list"] > [role="listitem"]')].map((x) => x.textContent.trimEnd());
+  const forget = () => { localStorage.removeItem("studio:harness:agents:screenReader"); store.delete("screenReader"); };
+  const choose = async () => { dots().focus(); dots().click(); await until(() => document.activeElement === srItem(), 2000); srItem().click(); await sleep(50); };
+  const srStream = { geometry: { cols: 132, rows: 40 }, stream: ["$ npm test\r\n", "x".repeat(132) + "\r\n", "14 passed\r\n"] };
+  forget(); await open(srStream);
+  check("screen reader mode is off until it's chosen", srItem().textContent.startsWith("Turn on screen reader mode") && srRows().length === 0, `${srRows().length} rows`);
+  const unseen = !seen(); dots().focus();
+  check("the terminal's options button is unseen until it has the keyboard's focus", unseen && seen() && dots().getAttribute("aria-label") === "Terminal options");
+  const socket = FakeSocket.last, tv = main().querySelector("#tv"), wideBefore = tv.scrollWidth;
+  await choose(); await until(() => srRows().includes("14 passed"), 2000);
+  check("turning it on gives a screen reader the output already on screen", srRows().length === 40 && srRows()[0] === "$ npm test" && srRows()[2] === "14 passed", srRows().slice(0, 3).join(" | ").slice(0, 200));
+  check("and says it's on", more().querySelector('[role="status"]').textContent === "Screen reader mode is on.");
+  check("the menu closes and focus returns to its button", !more().querySelector("details").open && document.activeElement === dots());
+  check("on the same connection, with nothing sent to the agent", FakeSocket.last === socket && socket.readyState === 1 && H.sent.length === 0);
+  check("and the terminal doesn't start to scroll sideways", tv.scrollWidth === wideBefore, `${wideBefore} -> ${tv.scrollWidth}`);
+  store.clear(); await open(srStream); await until(() => srRows().includes("14 passed"), 2000);   // a new tab: only what the browser kept
+  check("the next terminal opens with it on, its button in view", srRows()[2] === "14 passed" && srItem().textContent.startsWith("Turn off screen reader mode") && !more().contains(document.activeElement) && seen());
+  // xterm drops what's past 20 lines, and in Watch no key ever let it announce again. So a prompt after a long output, or at its end, went unheard.
+  const announced = () => main().querySelector(".xterm .live-region").textContent, agentSays = (d) => FakeSocket.last.onmessage({ data: d });
+  agentSays(Array.from({ length: 60 }, (_, i) => `line ${i + 1}\r\n`).join("") + "─────\r\nRun npm publish?\r\n❯ 1. Yes\r\n  2. No\r\n");
+  await until(() => announced().includes("npm publish"), 4000);
+  check("in Watch, a prompt at the end of a long output is announced with the lines just before it", announced().endsWith("line 60\nRun npm publish?\n❯ 1. Yes\n2. No") && !announced().includes("line 40\n"), announced().slice(-200));
+  await until(() => !announced(), 3000); agentSays("Approve? y or n\r\n"); await until(announced, 3000);
+  check("and the next prompt is announced on its own", announced().trim() === "Approve? y or n", announced().slice(0, 200));
+  await choose(); dots().blur();
+  check("turning it off says so", more().querySelector('[role="status"]').textContent === "Screen reader mode is off.");
+  check("turning it off takes the rows away, and the button goes unseen again", srRows().length === 0 && !seen());
+  store.clear(); await open(srStream);
+  check("and the next terminal opens with it off", srRows().length === 0 && !seen());
+  forget();
   // 9. The owner's own computer a button that asks Core to open Herdr here, and its result lines.
   const herdrButton = () => [...main().querySelectorAll(".herdr button")].find((b) => b.textContent.includes("Open all terminals"));
   const clickAndRead = async () => { herdrButton().click(); await until(() => main().querySelector('.herdr [role="status"]'), 2000); return main().querySelector('.herdr [role="status"]')?.textContent ?? ""; };
